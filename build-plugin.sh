@@ -6,6 +6,8 @@
 
 # What --source-dir is a checkout of (build.sh's help).
 PLUGIN_SOURCE="capsimg (FrodeSolheim's version of the SPS Decoder Library)"
+# Where build.sh's arguments after -- go (its help).
+PLUGIN_ARGUMENTS="capsimg's configure script"
 
 # More of build.sh's help, for the variables only this plugin uses (none).
 plugin_usage_environment() {

@@ -31,13 +31,14 @@ The library is C++. On Linux it uses the system's C++ runtime (`libstdc++`), as 
 
 `./package.sh archive OUT_DIR` puts `dist/CAPSImg` in a zip archive, and `./package.sh bundle OUT_DIR ARCHIVE...` merges archives of several platforms into one (`./package.sh --help`).
 
-## Shared with the QEMU-UAE plugin
+## Shared with the other plugins
 
-[fs-uae-plugin-qemu-uae](https://github.com/FrodeSolheim/fs-uae-plugin-qemu-uae) builds the QEMU-UAE plugin the same way, and these files are the same in both repositories: `build.sh`, `check.sh`, `package.sh`, `macos-sign.sh`, `.github/workflows/build.yml`, `Makefile`, `.gitattributes` and `.gitignore`. What differs is in `plugin.env` (the plugin's name, what it is built from, and the packages the workflow installs) and `build-plugin.sh` (how it is built, its version and its readme text), which `build.sh` sources. Change the shared files in both repositories, and check that they are still the same with `diff -r`, or:
+[fs-uae-plugin-qemu-uae](https://github.com/FrodeSolheim/fs-uae-plugin-qemu-uae) and [fs-uae-plugin-floppybridge](https://github.com/FrodeSolheim/fs-uae-plugin-floppybridge) build the QEMU-UAE and FloppyBridge plugins the same way, and these files are the same in all three repositories: `build.sh`, `check.sh`, `package.sh`, `macos-sign.sh`, `.github/workflows/build.yml`, `Makefile`, `.gitattributes` and `.gitignore`. What differs is in `plugin.env` (the plugin's name, what it is built from, and the packages the workflow installs) and `build-plugin.sh` (how it is built, its version and its readme text), which `build.sh` sources. Change the shared files in every repository, and check that they are still the same with `diff -r`, or:
 
 ```sh
 for f in build.sh check.sh package.sh macos-sign.sh .github/workflows/build.yml Makefile .gitattributes .gitignore; do
     cmp "$f" ../fs-uae-plugin-qemu-uae/"$f"
+    cmp "$f" ../fs-uae-plugin-floppybridge/"$f"
 done
 ```
 
