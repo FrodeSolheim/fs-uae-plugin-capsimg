@@ -1,0 +1,389 @@
+# Builds the plugin for Linux, Windows and macOS, each on x86-64 and ARM64, with the same scripts as
+# locally (see README.md): build.sh builds the plugin into dist/<PLUGIN_NAME>/Libs/<triplet>/,
+# check.sh checks that it only depends on what every system of its kind has (and on macOS, that it
+# is for the deployment target), and package.sh puts it in an archive,
+# <PLUGIN_NAME>_<version>_<triplet>.zip, kept as an artifact. When every platform is built, the
+# bundle job merges the archives into one plugin folder with all of them,
+# <PLUGIN_NAME>_<version>.zip, kept as an artifact too. For v* tags (v<version>), the release job
+# puts the bundle, the archives and SHA256SUMS in a draft GitHub Release, to check and publish by
+# hand.
+#
+# Linux is built on the ubuntu-24.04 runners, as FS-UAE's Linux dists, so the plugin needs the same
+# glibc as they do. Windows is built natively with MSYS2 (CLANG64 and CLANGARM64), with the
+# libraries linked statically. macOS is built on the macOS 15 runners for the deployment target in
+# plugin.env, and signed and notarized with FrodeSolheim's Developer ID (macos-sign.sh), which the
+# signed FS-UAE app needs to load it.
+#
+# This workflow is the same in fs-uae-plugin-qemu-uae and fs-uae-plugin-capsimg: what differs is
+# in plugin.env, which every job puts in its environment. That includes the packages each platform
+# installs (CI_APT_PACKAGES, CI_MSYS2_PACKAGES and CI_MSYS2_PACBOY, CI_BREW_TOOLS), and turns on the
+# QEMU-UAE plugin's steps: the cache of the QEMU release tarball (QEMU_VERSION), and on macOS the
+# static GLib prefix (GLIB_VERSION, build-glib.sh), cached and keyed on what it is made from.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            triplet: x86_64-linux-gnu
+            runner: ubuntu-24.04
+          - arch: ARM64
+            triplet: aarch64-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # plugin.env's NAME=value lines, without the quotes around values with spaces.
+      - name: Read plugin.env
+        run: sed -nE 's/^([A-Z][A-Z0-9_]*)="?([^"]*)"?$/\1=\2/p' plugin.env >> "$GITHUB_ENV"
+
+      - name: Install the packages
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              $CI_APT_PACKAGES
+
+      # The QEMU release tarball, where the QEMU-UAE builder downloads it (and checks its SHA-256).
+      - name: Cache the QEMU tarball
+        if: env.QEMU_VERSION != ''
+        uses: actions/cache@v6
+        with:
+          path: build/qemu/downloads
+          key: qemu-tarball-${{ env.QEMU_VERSION }}
+
+      - name: Build the plugin
+        run: ./build.sh
+
+      - name: Check the plugin
+        run: ./check.sh "dist/$PLUGIN_NAME/Libs/${{ matrix.triplet }}/$PLUGIN_MODULE.so"
+
+      - name: Make the archive
+        id: archive
+        run: |
+          archive="$(./package.sh archive archives | tail -n 1)"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$archive")" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ steps.archive.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            triplet: x86_64-w64-mingw32
+            runner: windows-2025
+            msystem: CLANG64
+          - arch: ARM64
+            triplet: aarch64-w64-mingw32
+            runner: windows-11-arm
+            msystem: CLANGARM64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      # The scripts keep LF line endings (.gitattributes), also with Git for Windows' autocrlf.
+      - uses: actions/checkout@v7
+
+      # See the Linux job; with Git for Windows' bash, before MSYS2 is installed.
+      - name: Read plugin.env
+        shell: bash
+        run: sed -nE 's/^([A-Z][A-Z0-9_]*)="?([^"]*)"?$/\1=\2/p' plugin.env >> "$GITHUB_ENV"
+
+      # CI_MSYS2_PACKAGES as they are, and CI_MSYS2_PACBOY with pacboy's names (glib2:p is
+      # mingw-w64-clang-x86_64-glib2 in CLANG64).
+      - name: Install MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: ${{ env.CI_MSYS2_PACKAGES }}
+          pacboy: ${{ env.CI_MSYS2_PACBOY }}
+
+      # See the Linux job.
+      - name: Cache the QEMU tarball
+        if: env.QEMU_VERSION != ''
+        uses: actions/cache@v6
+        with:
+          path: build/qemu/downloads
+          key: qemu-tarball-${{ env.QEMU_VERSION }}
+
+      - name: Build the plugin
+        run: ./build.sh
+
+      - name: Check the plugin
+        run: ./check.sh "dist/$PLUGIN_NAME/Libs/${{ matrix.triplet }}/$PLUGIN_MODULE.dll"
+
+      # See the Linux job.
+      - name: Make the archive
+        id: archive
+        run: |
+          archive="$(./package.sh archive archives | tail -n 1)"
+          echo "path=$(cygpath -w "$archive")" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$archive")" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ steps.archive.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The macOS 15 images, as FS-UAE's macOS dists. macos-15-intel is the x86-64 runner.
+        include:
+          - arch: ARM64
+            triplet: arm64-apple-darwin
+            runner: macos-15
+          - arch: x86-64
+            triplet: x86_64-apple-darwin
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      # Signed and notarized (macos-sign.sh): always for v* tags of FrodeSolheim's repositories,
+      # which fail without the signing secrets; for other pushes and manual runs when the secrets
+      # are there (otherwise unsigned, with a warning); and never for pull requests, which get no
+      # secrets.
+      MACOS_SIGNING: >-
+        ${{ github.event_name == 'pull_request' && 'off'
+          || startsWith(github.ref, 'refs/tags/v')
+            && github.repository_owner == 'FrodeSolheim' && 'required'
+          || 'auto' }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      # See the Linux job.
+      - name: Read plugin.env
+        run: sed -nE 's/^([A-Z][A-Z0-9_]*)="?([^"]*)"?$/\1=\2/p' plugin.env >> "$GITHUB_ENV"
+
+      # The tools in CI_BREW_TOOLS (<command>, or <command>:<formula>), from Homebrew when the
+      # image does not have them. Nothing from Homebrew is linked: check.sh fails a plugin that
+      # does.
+      - name: Install the tools
+        id: tools
+        run: |
+          echo "Xcode: $(xcode-select -p), macOS SDK $(xcrun --show-sdk-version)"
+          echo "sdk=$(xcrun --show-sdk-version)" >> "$GITHUB_OUTPUT"
+          for tool in $CI_BREW_TOOLS; do
+              command -v "${tool%%:*}" > /dev/null || brew install "${tool#*:}"
+          done
+
+      # See the Linux job.
+      - name: Cache the QEMU tarball
+        if: env.QEMU_VERSION != ''
+        uses: actions/cache@v6
+        with:
+          path: build/qemu/downloads
+          key: qemu-tarball-${{ env.QEMU_VERSION }}
+
+      # The QEMU-UAE plugin's static GLib prefix (build-glib.sh), where build.sh builds it, rebuilt
+      # when the GLib release, the deployment target, build-glib.sh or the runner image's macOS SDK
+      # change. Saved right after it is built, so that a failing plugin build does not throw it
+      # away.
+      - name: Restore the GLib prefix
+        id: glib
+        if: env.GLIB_VERSION != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: build/glib
+          key: >-
+            glib-${{ env.GLIB_VERSION }}-macos${{ env.MACOS_DEPLOYMENT_TARGET }}-${{
+              matrix.runner }}-sdk${{ steps.tools.outputs.sdk }}-${{ hashFiles('build-glib.sh') }}
+
+      - name: Build the GLib prefix
+        if: env.GLIB_VERSION != ''
+        run: ./build-glib.sh build/glib
+
+      - name: Save the GLib prefix
+        if: env.GLIB_VERSION != '' && steps.glib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/glib
+          key: ${{ steps.glib.outputs.cache-primary-key }}
+
+      - name: Build the plugin
+        run: ./build.sh
+
+      # Only the signing step gets the secrets, and only when it signs.
+      - name: Sign and notarize the plugin
+        if: env.MACOS_SIGNING != 'off'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARYTOOL_APPLE_ID: ${{ secrets.NOTARYTOOL_APPLE_ID }}
+          NOTARYTOOL_PASSWORD: ${{ secrets.NOTARYTOOL_PASSWORD }}
+          NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
+          NOTARIZATION_LOG: ${{ runner.temp }}/notarization-log.json
+        run: ./macos-sign.sh "dist/$PLUGIN_NAME/Libs/${{ matrix.triplet }}/$PLUGIN_MODULE.so"
+
+      # What Apple's notary service found, when notarization fails.
+      - name: Keep the notarization log
+        if: failure() && env.MACOS_SIGNING != 'off'
+        uses: actions/upload-artifact@v5
+        with:
+          name: notarization-log-macOS-${{ matrix.arch }}
+          path: ${{ runner.temp }}/notarization-log.json
+          if-no-files-found: ignore
+
+      - name: Check the plugin
+        run: ./check.sh "dist/$PLUGIN_NAME/Libs/${{ matrix.triplet }}/$PLUGIN_MODULE.so"
+
+      # See the Linux job.
+      - name: Make the archive
+        id: archive
+        run: |
+          archive="$(./package.sh archive archives | tail -n 1)"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$archive")" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ steps.archive.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+
+  # The plugin folder with every platform, merged from the archives of the build jobs (package.sh
+  # checks that they have the same version and common files, and that every platform is there).
+  bundle:
+    name: Bundle
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.bundle.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # See the Linux job.
+      - name: Read plugin.env
+        run: sed -nE 's/^([A-Z][A-Z0-9_]*)="?([^"]*)"?$/\1=\2/p' plugin.env >> "$GITHUB_ENV"
+
+      # The archives of the build jobs, each artifact a zip file named for it.
+      - name: Get the archives
+        uses: actions/download-artifact@v5
+        with:
+          pattern: ${{ env.PLUGIN_NAME }}_*
+          merge-multiple: true
+          path: ${{ runner.temp }}/archives
+
+      - name: Make the bundle
+        id: bundle
+        run: |
+          shopt -s nullglob
+          triplets=(x86_64-linux-gnu aarch64-linux-gnu x86_64-w64-mingw32 aarch64-w64-mingw32
+                    x86_64-apple-darwin arm64-apple-darwin)
+          expect=()
+          archives=()
+          for triplet in "${triplets[@]}"; do
+              expect+=(--expect "$triplet")
+              archives+=("$RUNNER_TEMP"/archives/"$PLUGIN_NAME"_*_"$triplet".zip)
+          done
+          bundle="$(./package.sh bundle "${expect[@]}" "$RUNNER_TEMP/bundle" "${archives[@]}" |
+              tail -n 1)"
+          version="$(sed -n 's/^version = //p' "$RUNNER_TEMP/bundle/$PLUGIN_NAME/Plugin.ini")"
+          echo "path=$bundle" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the bundle
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ steps.bundle.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+
+  # For v* tags: a draft GitHub Release with the bundle, the archive of each platform and
+  # SHA256SUMS, for the maintainer to check and publish by hand; it never publishes anything. The
+  # tag must be v<version>. Running the workflow again for the tag replaces the draft's files; a
+  # published release is left alone. The notes are the bundle's ReadMe.txt.
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [bundle]
+    runs-on: ubuntu-24.04
+    # Only this job can write to the repository (its releases).
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # See the Linux job.
+      - name: Read plugin.env
+        run: sed -nE 's/^([A-Z][A-Z0-9_]*)="?([^"]*)"?$/\1=\2/p' plugin.env >> "$GITHUB_ENV"
+
+      - name: Get the archives and the bundle
+        uses: actions/download-artifact@v5
+        with:
+          pattern: ${{ env.PLUGIN_NAME }}_*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.bundle.outputs.version }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$tag" != "v$VERSION" ]; then
+              echo "::error::The tag $tag does not match the plugin's version $VERSION (v$VERSION)"
+              exit 1
+          fi
+          cd "$RUNNER_TEMP/release"
+          sha256sum "$PLUGIN_NAME"_*.zip > SHA256SUMS
+          cat SHA256SUMS
+          notes="$(unzip -p "${PLUGIN_NAME}_$VERSION.zip" "$PLUGIN_NAME/ReadMe.txt")"
+          notes+=$'\n\n'"${PLUGIN_NAME}_$VERSION.zip has every platform; the other archives have"
+          notes+=" one each."
+          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null)"; then
+              if [ "$draft" != true ]; then
+                  echo "::error::The release $tag is already published; not changing it"
+                  exit 1
+              fi
+              gh release upload "$tag" --clobber "$PLUGIN_NAME"_*.zip SHA256SUMS
+          else
+              gh release create "$tag" --draft --verify-tag --title "$PLUGIN_NAME $VERSION" \
+                  --notes "$notes" "$PLUGIN_NAME"_*.zip SHA256SUMS
+          fi

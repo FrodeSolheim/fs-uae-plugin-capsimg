@@ -1,6 +1,10 @@
+/.claude/
+/build/
+/dist/
+/archives/
+# What the Debian packaging leaves behind.
 /debian/files
-/debian/fs-uae-plugin-capsimg/
-/debian/fs-uae-plugin-capsimg.debhelper.log
-/debian/fs-uae-plugin-capsimg.substvars
-/fs-uae-plugin-capsimg-*
-/fs-uae-plugin-capsimg_*
+/debian/fs-uae-plugin-*/
+/debian/*.debhelper.log
+/debian/*.substvars
+/fs-uae-plugin-*
